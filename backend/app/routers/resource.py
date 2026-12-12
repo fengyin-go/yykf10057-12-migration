@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
+from app.store import store
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -36,8 +37,9 @@ def list_entries(
         for key, value in request.query_params.items()
         if key in service.LIST_FIELDS and value.strip()
     }
-    items, total = service.list_entries(
-        filters=filters, keyword=keyword, status=status, page=page, size=size)
+    with store.read_snapshot():
+        items, total = service.list_entries(
+            filters=filters, keyword=keyword, status=status, page=page, size=size)
     return PageResult(items=items, total=total, page=page, size=size)
 
 

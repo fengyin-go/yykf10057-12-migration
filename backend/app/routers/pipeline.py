@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.schemas import ActionResult
 from app.services import service_for
+from app.store import store
 
 router = APIRouter(prefix="/api/pipeline", tags=["校验管道"])
 
@@ -124,7 +125,8 @@ def run_task(
 def task_status(task_id: int = Query(..., ge=1, description="任务ID")) -> ActionResult:
     """查询任务完整管道状态：进度、报告、异常、重试、隔离情况。"""
     task_svc = service_for("task")
-    snapshot = task_svc.pipeline_snapshot(task_id)
+    with store.read_snapshot():
+        snapshot = task_svc.pipeline_snapshot(task_id)
     if not snapshot.get("found"):
         return ActionResult(ok=False, message=f"任务 {task_id} 不存在")
     return ActionResult(ok=True, message="查询成功", entry=snapshot)
@@ -180,40 +182,47 @@ def quality_stats(
     """质量统计：通过率、异常率、隔离率汇总；支持指定任务ID查看单任务统计。"""
     quality_svc = service_for("quality")
     if task_id is not None:
-        reports = [
-            r for r in service_for("report").list_entries()[0]
-            if str(r.get("任务编号")) == str(task_id)
-        ]
-        if not reports:
-            return ActionResult(ok=False, message=f"任务 {task_id} 无关联报告")
-        result = quality_svc.compute_report_quality(reports[0].get("id", 0))
+        with store.read_snapshot():
+            reports = [
+                r for r in service_for("report").list_entries(size=200)[0]
+                if str(r.get("任务编号")) == str(task_id)
+            ]
+            if not reports:
+                return ActionResult(ok=False, message=f"任务 {task_id} 无关联报告")
+            result = quality_svc.compute_report_quality(reports[0].get("id", 0))
         return ActionResult(ok=True, message="单任务质量统计", entry=result)
 
-    stats = quality_svc.aggregate_pipeline_stats()
+    with store.read_snapshot():
+        stats = quality_svc.aggregate_pipeline_stats()
     return ActionResult(ok=True, message="全局质量统计", entry=stats)
 
 
 @router.get("/pipeline-overview")
 def pipeline_overview() -> ActionResult:
     """管道全貌：所有模块的概览状态，包括任务、报告、异常、隔离的汇总。"""
-    tasks = service_for("task").list_entries(size=200)[0]
-    reports = service_for("report").list_entries(size=200)[0]
-    anomalies = service_for("anomaly").list_entries(size=200)[0]
-    quarantines = service_for("quarantine").list_quarantined()
-    retries = service_for("retry").list_entries(size=200)[0]
-    rulesets = service_for("ruleset").list_entries(size=200)[0]
+    with store.read_snapshot():
+        tasks = service_for("task").list_entries(size=200)[0]
+        reports = service_for("report").list_entries(size=200)[0]
+        anomalies = service_for("anomaly").list_entries(size=200)[0]
+        quarantines = service_for("quarantine").list_quarantined()
+        retries = service_for("retry").list_entries(size=200)[0]
+        rulesets = service_for("ruleset").list_entries(size=200)[0]
+        claims = service_for("claim").list_entries(size=200)[0]
+        rules = service_for("rule").list_entries(size=200)[0]
+        progress = service_for("progress").list_entries(size=200)[0]
+        quality = service_for("quality").list_entries(size=200)[0]
 
     overview = {
         "pipeline_stages": [
             {"stage": "task", "entity": "校验任务", "count": len(tasks)},
-            {"stage": "claim", "entity": "执行租约", "count": len(service_for("claim").list_entries(size=200)[0])},
-            {"stage": "rule", "entity": "校验规则", "count": len(service_for("rule").list_entries(size=200)[0])},
+            {"stage": "claim", "entity": "执行租约", "count": len(claims)},
+            {"stage": "rule", "entity": "校验规则", "count": len(rules)},
             {"stage": "report", "entity": "校验报告", "count": len(reports)},
             {"stage": "anomaly", "entity": "异常明细", "count": len(anomalies)},
             {"stage": "retry", "entity": "重试策略", "count": len(retries)},
             {"stage": "quarantine", "entity": "隔离队列", "count": len(quarantines)},
-            {"stage": "progress", "entity": "执行进度", "count": len(service_for("progress").list_entries(size=200)[0])},
-            {"stage": "quality", "entity": "质量统计", "count": len(service_for("quality").list_entries(size=200)[0])},
+            {"stage": "progress", "entity": "执行进度", "count": len(progress)},
+            {"stage": "quality", "entity": "质量统计", "count": len(quality)},
         ],
         "task_count": len(tasks),
         "report_count": len(reports),
